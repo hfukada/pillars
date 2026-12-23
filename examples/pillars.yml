@@ -1,0 +1,38 @@
+# Copy to .github/workflows/pillars.yml in the repo you want reviewed.
+# Replace OWNER with wherever the pillars repo is published.
+name: Pillars
+
+on:
+  # pull_request_target runs from the base branch and has access to secrets,
+  # including for PRs from forks. That is safe here only because this workflow
+  # never checks out or executes the PR's code: the action reads the diff
+  # through the API. Do not add a checkout of the PR head to this job.
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pillars-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # A maintainer opts a PR in by adding the label; drive-by PRs cost nothing.
+    if: github.event.label.name == 'pillars'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Base branch (the pull_request_target default), so agents can read the
+      # code around the change.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: OWNER/pillars@v1
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          max-budget-usd: "5"
+          fail-on: deny

@@ -1,0 +1,129 @@
+name: Pillars review
+description: >
+  Multi-layer agent code review of a pull request. One focused agent per pillar
+  (Quality, Externality, Functional), adversarial verification, and a rule-based
+  APPROVE / DENY / NEEDS REVIEW call posted as a PR comment.
+branding:
+  icon: columns
+  color: gray-dark
+
+inputs:
+  anthropic-api-key:
+    description: Anthropic API key. Only the review step sees it.
+    required: true
+  github-token:
+    description: Token used to read the PR and post the comment. Needs pull-requests write.
+    default: ${{ github.token }}
+  pr:
+    description: Pull request number. Defaults to the PR that triggered the workflow.
+    default: ${{ github.event.pull_request.number }}
+  only:
+    description: Comma-separated pillar ids to run (e.g. "functional,quality"). Empty runs all.
+    default: ""
+  model:
+    description: Model alias or id. Empty uses the Claude Code default.
+    default: ""
+  max-budget-usd:
+    description: Spend cap for one review. Hitting it yields NEEDS REVIEW. Empty means no cap.
+    default: ""
+  comment:
+    description: Post the report as a PR comment, updated in place on re-runs.
+    default: "true"
+  fail-on:
+    description: 'Which calls fail the job: "deny", "deny,needs-review", or "none".'
+    default: deny
+  claude-code-version:
+    description: Version of @anthropic-ai/claude-code to install.
+    default: "2.1.357"
+
+outputs:
+  verdict:
+    description: APPROVE, DENY, or NEEDS REVIEW
+    value: ${{ steps.review.outputs.verdict }}
+  report:
+    description: Path to the markdown report
+    value: ${{ steps.review.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    # Inputs reach the shell through env, never by interpolation into the script.
+    - name: Fetch pull request
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ inputs.pr }}
+        REPO: ${{ github.repository }}
+        WORK: ${{ runner.temp }}/pillars
+      run: |
+        set -euo pipefail
+        [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pillars: no pull request number (input 'pr')"; exit 1; }
+        rm -rf "$WORK" && mkdir -p "$WORK"
+        gh pr view "$PR" --repo "$REPO" \
+          --json number,title,body,baseRefName,headRefName,isCrossRepository,files,commits > "$WORK/pr.json"
+        gh pr diff "$PR" --repo "$REPO" > "$WORK/diff.patch"
+        [ -s "$WORK/diff.patch" ] || { echo "::notice::pillars: empty diff, nothing to review"; echo "PILLARS_SKIP=1" >> "$GITHUB_ENV"; }
+
+    - name: Install Claude Code
+      if: env.PILLARS_SKIP != '1'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.claude-code-version }}
+      run: npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@$VERSION"
+
+    # No GitHub token here: the reviewing agents can read files and nothing else.
+    - name: Review
+      id: review
+      if: env.PILLARS_SKIP != '1'
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        PILLARS_ONLY: ${{ inputs.only }}
+        PILLARS_MODEL: ${{ inputs.model }}
+        PILLARS_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
+        WORK: ${{ runner.temp }}/pillars
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        bash "$ACTION_PATH/scripts/review.sh" "$WORK"
+        echo "verdict=$(cat "$WORK/verdict")" >> "$GITHUB_OUTPUT"
+        echo "report=$WORK/report.md" >> "$GITHUB_OUTPUT"
+        cat "$WORK/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Comment
+      if: env.PILLARS_SKIP != '1' && inputs.comment == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ inputs.pr }}
+        REPO: ${{ github.repository }}
+        WORK: ${{ runner.temp }}/pillars
+      run: |
+        set -euo pipefail
+        marker='<!-- pillars-review -->'
+        { echo "$marker"; head -c 60000 "$WORK/report.md"; } > "$WORK/comment.md"
+        id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)
+        if [ -n "$id" ]; then
+          gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@"$WORK/comment.md" > /dev/null
+        else
+          gh api --method POST "repos/$REPO/issues/$PR/comments" -F body=@"$WORK/comment.md" > /dev/null
+        fi
+
+    - name: Apply verdict
+      if: env.PILLARS_SKIP != '1'
+      shell: bash
+      env:
+        VERDICT: ${{ steps.review.outputs.verdict }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        case "$VERDICT" in
+          DENY)           key=deny ;;
+          "NEEDS REVIEW") key=needs-review ;;
+          APPROVE)        key=approve ;;
+          *)              echo "::error::pillars: no verdict"; exit 1 ;;
+        esac
+        if [[ ",${FAIL_ON// /}," == *",$key,"* ]]; then
+          echo "::error::Pillars: $VERDICT"
+          exit 1
+        fi
+        echo "::notice::Pillars: $VERDICT"
