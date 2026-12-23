@@ -1,0 +1,35 @@
+# Pillars reviewing itself. Add the `pillars` label to a PR to run it.
+name: Pillars
+
+on:
+  # Runs from the base branch with secrets, including for fork PRs. Safe only
+  # because nothing here checks out or executes the PR's code. Do not add a
+  # checkout of the PR head to this job.
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pillars-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.label.name == 'pillars'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Base branch: both the code under review's context and the action itself.
+      # A PR that edits the pillars is reviewed by the pillars on main.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          max-budget-usd: "8"
+          fail-on: deny

@@ -31,7 +31,7 @@ Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in t
 ```yaml
 - uses: actions/checkout@v4        # base branch, for surrounding code
   with: { persist-credentials: false }
-- uses: OWNER/pillars@v1
+- uses: hfukada/pillars@v1
   with:
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
