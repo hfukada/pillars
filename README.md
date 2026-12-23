@@ -26,12 +26,14 @@ Multi-layer agent code review. Point it at a PR or diff; get **APPROVE**, **DENY
 
 ## Use as a GitHub Action
 
+Not released yet: there is no version tag, so `@main` is the only ref and it can change without notice.
+
 Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in the target repo and add an `ANTHROPIC_API_KEY` secret (or `CLAUDE_CODE_OAUTH_TOKEN`, passed as `claude-code-oauth-token`).
 
 ```yaml
 - uses: actions/checkout@v4        # base branch, for surrounding code
   with: { persist-credentials: false }
-- uses: hfukada/pillars@v1
+- uses: hfukada/pillars@main
   with:
     anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```

@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: hfukada/pillars@v1
+      - uses: hfukada/pillars@main
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           max-budget-usd: "5"
