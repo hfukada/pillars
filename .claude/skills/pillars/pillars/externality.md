@@ -41,6 +41,15 @@ behave toward services, systems, and people outside this codebase.
   relaxed CORS/CSP, auth checks removed or bypassed, new files or ports exposed.
 - **E9 Irreversible effects.** Migrations that drop or rewrite data, deletes
   without a guard, sends (email, payments, webhooks) with no dry-run or dedupe.
+- **E10 Personal data in test and example data.** Fixtures, seeds, snapshots,
+  recorded responses, docs, examples, comments, and sample configs must not
+  contain data about real people: names, emails, phone numbers, postal
+  addresses, usernames/handles, account or government ids, IPs, device ids,
+  photos, home-directory paths, or free text copied from real records
+  (support tickets, logs, production dumps). Expect obviously synthetic
+  stand-ins: `example.com` / `example.org` addresses, `555-01xx` phone numbers,
+  documentation IP ranges (`192.0.2.0/24`, `2001:db8::/32`), placeholder names.
+  Committed data is published permanently, even if a later commit removes it.
 
 ## Out of scope
 
@@ -58,6 +67,7 @@ behave toward services, systems, and people outside this codebase.
 - E7: breaking change to a public contract with no version bump or migration
 - E8: an auth check removed or bypassed
 - E9: destructive operation with no guard or rollback path
+- E10: test or example data that identifies a real person, or was copied from real records
 
 ## Needs review when
 
@@ -69,4 +79,5 @@ A human signs off on new trust even when nothing looks wrong:
 - E7: any public contract change, even a compatible one
 - E8: any widened permission or scope
 - E9: any schema migration
+- E10: realistic-looking personal data that you cannot tell is synthetic (a plausible full name with a non-reserved email domain, a recorded API response)
 - You could not see the lockfile, the package source, or the callee's contract

@@ -7,7 +7,7 @@ Multi-layer agent code review. Point it at a PR or diff; get **APPROVE**, **DENY
 | Pillar | Question |
 |---|---|
 | Quality | Is it cheap to maintain, and do the tests protect it? |
-| Externality | What comes in from outside, what goes out, and is each safe? |
+| Externality | What comes in from outside, what goes out, and is each safe? Includes: no real personal data in tests and examples. |
 | Functional | Does the code do what it says it does? |
 
 ## Layers
