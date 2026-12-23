@@ -26,7 +26,7 @@ Multi-layer agent code review. Point it at a PR or diff; get **APPROVE**, **DENY
 
 ## Use as a GitHub Action
 
-Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in the target repo and add an `ANTHROPIC_API_KEY` secret.
+Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in the target repo and add an `ANTHROPIC_API_KEY` secret (or `CLAUDE_CODE_OAUTH_TOKEN`, passed as `claude-code-oauth-token`).
 
 ```yaml
 - uses: actions/checkout@v4        # base branch, for surrounding code
@@ -38,7 +38,8 @@ Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in t
 
 | Input | Default | |
 |---|---|---|
-| `anthropic-api-key` | required | seen only by the review step |
+| `anthropic-api-key` | one of these two | Anthropic API key; seen only by the review step |
+| `claude-code-oauth-token` | one of these two | Claude subscription token from `claude setup-token` |
 | `github-token` | `github.token` | needs `pull-requests: write` to comment |
 | `pr` | triggering PR | PR number |
 | `only` | all | e.g. `functional,quality` |

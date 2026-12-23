@@ -30,6 +30,8 @@ jobs:
 
       - uses: ./
         with:
+          # Set either secret; the unset one is passed as empty.
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           max-budget-usd: "8"
           fail-on: deny

@@ -9,8 +9,11 @@ branding:
 
 inputs:
   anthropic-api-key:
-    description: Anthropic API key. Only the review step sees it.
-    required: true
+    description: Anthropic API key. Only the review step sees it. Give this or claude-code-oauth-token.
+    default: ""
+  claude-code-oauth-token:
+    description: Claude subscription token from `claude setup-token`. Only the review step sees it.
+    default: ""
   github-token:
     description: Token used to read the PR and post the comment. Needs pull-requests write.
     default: ${{ github.token }}
@@ -78,12 +81,18 @@ runs:
       shell: bash
       env:
         ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-code-oauth-token }}
         PILLARS_ONLY: ${{ inputs.only }}
         PILLARS_MODEL: ${{ inputs.model }}
         PILLARS_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
         WORK: ${{ runner.temp }}/pillars
         ACTION_PATH: ${{ github.action_path }}
       run: |
+        if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+          echo "::error::pillars: set anthropic-api-key or claude-code-oauth-token"; exit 1
+        fi
+        [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+        [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
         bash "$ACTION_PATH/scripts/review.sh" "$WORK"
         echo "verdict=$(cat "$WORK/verdict")" >> "$GITHUB_OUTPUT"
         echo "report=$WORK/report.md" >> "$GITHUB_OUTPUT"
