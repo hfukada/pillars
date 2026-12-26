@@ -1,7 +1,7 @@
 name: Pillars review
 description: >
   Multi-layer agent code review of a pull request. One focused agent per pillar
-  (Quality, Externality, Functional), adversarial verification, and a rule-based
+  (Quality, Externality, Functional), one final check agent, and a rule-based
   APPROVE / DENY / NEEDS REVIEW call posted as a PR comment.
 branding:
   icon: columns
@@ -24,7 +24,10 @@ inputs:
     description: Comma-separated pillar ids to run (e.g. "functional,quality"). Empty runs all.
     default: ""
   model:
-    description: Model alias or id. Empty uses the Claude Code default.
+    description: Model alias or id for the pillar agents. Empty uses the Claude Code default.
+    default: ""
+  verify-model:
+    description: Model for the final check agent. Empty uses the same as model.
     default: ""
   max-budget-usd:
     description: Spend cap for one review. Hitting it yields NEEDS REVIEW. Empty means no cap.
@@ -84,6 +87,7 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-code-oauth-token }}
         PILLARS_ONLY: ${{ inputs.only }}
         PILLARS_MODEL: ${{ inputs.model }}
+        PILLARS_VERIFY_MODEL: ${{ inputs.verify-model }}
         PILLARS_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
         WORK: ${{ runner.temp }}/pillars
         ACTION_PATH: ${{ github.action_path }}
@@ -93,7 +97,12 @@ runs:
         fi
         [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
         [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
-        bash "$ACTION_PATH/scripts/review.sh" "$WORK"
+        # A crashed run is reported as NEEDS REVIEW, never left without a call.
+        if ! python3 "$ACTION_PATH/.claude/skills/pillars/review.py" --ci "$WORK" > /dev/null 2> "$WORK/stderr.log"; then
+          printf '# Pillars: NEEDS REVIEW\n\nThe review did not complete, so no call was made. See the workflow log.\n' > "$WORK/report.md"
+          echo "NEEDS REVIEW" > "$WORK/verdict"
+        fi
+        cat "$WORK/stderr.log" >&2
         echo "verdict=$(cat "$WORK/verdict")" >> "$GITHUB_OUTPUT"
         echo "report=$WORK/report.md" >> "$GITHUB_OUTPUT"
         cat "$WORK/report.md" >> "$GITHUB_STEP_SUMMARY"
