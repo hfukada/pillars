@@ -62,7 +62,7 @@ Outputs: `verdict`, `report` (path). The report is also written to the job summa
 - A failed or partial run reports NEEDS REVIEW, never APPROVE.
 - Prompt injection is mitigated, not eliminated. Treat the verdict as advisory before making it a required check.
 
-## Use as a Claude Code skill
+## Use as a Claude Code skill (cheapest)
 
 ```
 /pillars 123                 # GitHub PR
@@ -71,7 +71,27 @@ Outputs: `verdict`, `report` (path). The report is also written to the job summa
 /pillars 123 --only functional,quality
 ```
 
-Install in other repos: `ln -s "$PWD/.claude/skills/pillars" ~/.claude/skills/pillars`
+Runs in your own Claude Code session: no API key, no CI.
+
+### Install
+
+```
+git clone https://github.com/hfukada/pillars && ./pillars/install.sh
+```
+
+or without keeping a clone:
+
+```
+curl -fsSL https://raw.githubusercontent.com/hfukada/pillars/main/install.sh | bash
+```
+
+| | |
+|---|---|
+| `./install.sh` | for you, in every repo (`~/.claude/skills/pillars`) |
+| `./install.sh --project [dir]` | copies into one repo's `.claude/skills/` so the team can commit it |
+| `./install.sh --uninstall` | remove (add `--project [dir]` for a project install) |
+
+`/pillars <PR number>` needs the `gh` CLI; local diffs and ranges do not.
 
 ## Run the CI path locally
 
