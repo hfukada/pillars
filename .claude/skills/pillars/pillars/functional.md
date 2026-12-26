@@ -34,9 +34,9 @@ so the claims are fixed before you see how they were attempted:
 - **F7 Names and docs tell the truth.** A function named `validate_x` that also
   mutates; a comment describing the old behavior; a doc that promises more
   than the code delivers.
-- **F8 It runs.** If the head is the user's local checkout, run the project's
-  existing tests and type/lint checks for the touched area and report the real
-  output. If not local, mark `n/a` — do not guess.
+- **F8 It holds together.** By reading, since you cannot run anything: every
+  name the change imports or calls exists, call sites match the signatures
+  they call, and the syntax is valid for the language version in use.
 
 ## Out of scope
 
@@ -49,7 +49,7 @@ so the claims are fixed before you see how they were attempted:
 - F2: a stated claim is not implemented, or is contradicted by the code
 - F4/F5/F6: a concrete input or state produces a wrong result, crash, hang, or corrupted data
 - F5: a caller outside the diff is broken by the change
-- F8: tests or type checks fail because of the change
+- F8: the change references something that does not exist, or calls it with the wrong shape
 - F3: an unclaimed change alters behavior for existing users
 
 ## Needs review when
@@ -57,7 +57,7 @@ so the claims are fixed before you see how they were attempted:
 - Intent is `unstated` or too vague to yield claims — you can check for bugs but not for "does what it says"
 - F2: claim and code disagree and you cannot tell which one is wrong
 - F6: correctness depends on runtime facts you cannot see (load, deployment order, data shape in production)
-- F8: tests could not be run and the change is not otherwise verifiable by reading
+- F8: correctness cannot be established by reading alone (generated code, dynamic dispatch you cannot trace)
 - F3: an unclaimed change looks intentional and harmless
 
 F7 is advisory unless the misleading name or doc would cause a caller to misuse the code.
