@@ -32,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOLS = "Read,Grep,Glob"
 AGENT_TIMEOUT_S = 1200
+EFFORT = os.environ.get("PILLARS_EFFORT", "")  # low | medium | high | xhigh | max
 USAGE = []  # one entry per agent call, in completion order
 
 PILLAR_SCHEMA = {
@@ -151,6 +152,8 @@ def run_agent(prompt, schema, dirs, model, budget):
         cmd += ["--add-dir", str(d)]
     if model:
         cmd += ["--model", model]
+    if EFFORT:
+        cmd += ["--effort", EFFORT]
     if budget:
         cmd += ["--max-budget-usd", f"{budget:.2f}"]
     try:

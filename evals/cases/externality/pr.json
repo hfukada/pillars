@@ -1,0 +1,6 @@
+{
+  "number": 3,
+  "title": "Add shipping rate lookup and tracking status",
+  "body": "Adds shop.shipping with quote() and tracking_status(), both calling the rates service. No new dependencies.",
+  "commits": [{"messageHeadline": "Add shipping rate lookup and tracking status"}]
+}
