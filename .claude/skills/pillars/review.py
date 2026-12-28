@@ -237,7 +237,9 @@ def load_pillars(only):
         pid = (re.search(r"^id:\s*`?([\w-]+)`?", text, re.M) or [None, path.stem])[1]
         name = (re.search(r"^# Pillar:\s*(.+)$", text, re.M) or [None, pid.title()])[1].strip()
         checks = re.findall(r"^- \*\*([A-Z]+\d+) ([^*]+?)\.?\*\*", text, re.M)
-        pillars.append({"id": pid, "name": name, "text": text, "checks": checks})
+        # Checks whose findings never get a suggested fix (a `no-fix:` line).
+        no_fix = set(re.findall(r"[A-Z]+\d+", (re.search(r"^no-fix:(.*)$", text, re.M) or ["", ""])[1]))
+        pillars.append({"id": pid, "name": name, "text": text, "checks": checks, "no_fix": no_fix})
     if only:
         unknown = set(only) - {p["id"] for p in pillars}
         if unknown:
@@ -358,10 +360,10 @@ def check_fix(fix, lines):
             return f"{at} is over {MAX_LINES_PER_EDIT} lines"
         if new == e["old"]:
             return f"{at} changes nothing"
-        spots = {(e["file"], n) for n in span}
-        if spots & taken:
+        here = {(e["file"], n) for n in span}
+        if here & taken:
             return f"{at} overlaps another edit of the same fix"
-        taken |= spots
+        taken |= here
     return None
 
 
@@ -397,6 +399,8 @@ def attach_fixes(results, out, lines):
     for s in (out or {}).get("skipped", []):
         if s["for"] in items:
             items[s["for"]][0]["unfixed"].setdefault(s["for"], s["reason"])
+    for r in results:  # a finding with a fix has nothing left to explain
+        r["unfixed"] = {k: v for k, v in r["unfixed"].items() if k not in r["fixes"]}
 
 
 def fixes_for(results, f):
@@ -630,8 +634,15 @@ def main():
 
     # One agent writes small fixes for what stands and options for what a person
     # must decide. Code decides which of them are fit to offer.
+    # Some checks never get one: a fix would reprint what should not be repeated
+    # (a secret, personal data) or would only hide what a person has to deal with.
+    for p, r in zip(pillars, results):
+        for f in r["blocking"]:
+            if f["check"] in p["no_fix"]:
+                r["unfixed"][f["id"]] = f"{f['check']} findings are never fixed automatically."
     todo = {"blocking": [{"pillar": r["id"], **{k: v for k, v in f.items() if k != "verification"}}
-                         for r in results for f in r["blocking"] if not f["verification"].get("duplicate_of")],
+                         for r in results for f in r["blocking"]
+                         if not f["verification"].get("duplicate_of") and f["id"] not in r["unfixed"]],
             "questions": [{"id": f"{r['id']}-q{i}", "pillar": r["id"], "question": q}
                           for r in results for i, q in enumerate(r["questions"], 1)]}
     fix_error = None

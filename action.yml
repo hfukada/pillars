@@ -43,8 +43,10 @@ inputs:
       has one the call is AUTO-FIX instead of DENY. Costs one more agent.
     default: "true"
   fail-on:
-    description: 'Which calls fail the job: any of "deny", "auto-fix", "needs-review", comma-separated, or "none".'
-    default: deny,auto-fix
+    description: >
+      Which calls fail the job: "deny", "deny,needs-review", or "none". AUTO-FIX
+      is a deny until its fixes are applied, so "deny" covers it.
+    default: deny
   claude-code-version:
     description: Version of @anthropic-ai/claude-code to install.
     default: "2.1.357"
@@ -152,8 +154,9 @@ runs:
         marker='<!-- pillars-fix -->'
         # Suggestions from an earlier run are stale once this one has reported.
         gh api "repos/$REPO/pulls/$PR/comments" --paginate \
-          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" |
-          while read -r id; do gh api --method DELETE "repos/$REPO/pulls/comments/$id" > /dev/null || true; done
+          --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id" |
+          while read -r id; do gh api --method DELETE "repos/$REPO/pulls/comments/$id" > /dev/null || true; done ||
+          echo "::warning::pillars: could not clear earlier suggestions"
         [ -f "$WORK/review.json" ] || exit 0
         [ "$(jq '.comments | length' "$WORK/review.json")" -gt 0 ] || exit 0
         # Not fatal: the same fixes are in the report as diffs.
@@ -169,7 +172,7 @@ runs:
       run: |
         case "$VERDICT" in
           DENY)           key=deny ;;
-          AUTO-FIX)       key=auto-fix ;;
+          AUTO-FIX)       key=deny ;;   # still a no as the code stands
           "NEEDS REVIEW") key=needs-review ;;
           APPROVE)        key=approve ;;
           *)              echo "::error::pillars: no verdict"; exit 1 ;;

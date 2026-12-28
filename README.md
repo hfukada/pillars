@@ -40,6 +40,7 @@ Agents can read files and nothing else. There is no orchestrating agent: prompts
 - On GitHub the fixes are posted as review suggestions, each with a "Commit suggestion" button. Nothing is committed for you.
 - A fix can only replace lines the diff shows. Anything needing a new file, a change elsewhere, or a design decision stays a DENY.
 - The fixes are written by a model and are not run. Read them, apply them, review again.
+- A pillar can exempt checks with a `no-fix:` line. Externality does for reviewer-directed text, leaked secrets, and personal data: those are never AUTO-FIX, and their lines are not reprinted.
 - `--no-fix` (action input `suggest-fixes: "false"`) turns this off.
 
 ## Use as a GitHub Action
@@ -68,7 +69,7 @@ Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in t
 | `max-budget-usd` | none | hitting the cap yields NEEDS REVIEW |
 | `comment` | `true` | one comment, updated in place on re-runs |
 | `suggest-fixes` | `true` | post small fixes as suggestions; allows the AUTO-FIX call |
-| `fail-on` | `deny,auto-fix` | any of `deny`, `auto-fix`, `needs-review`, or `none` |
+| `fail-on` | `deny` | `deny`, `deny,needs-review`, or `none`; `deny` covers AUTO-FIX |
 | `claude-code-version` | `2.1.357` | pinned CLI version |
 
 Outputs: `verdict`, `report` (path). The report is also written to the job summary.
