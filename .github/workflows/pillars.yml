@@ -1,35 +1,42 @@
-# Pillars reviewing itself. Add the `pillars` label to a PR to run it.
+# Pillars reviewing itself. Run it from Actions -> Pillars -> "Run workflow"
+# and give the pull request number.
 name: Pillars
 
 on:
-  # Runs from the base branch with secrets, including for fork PRs. Safe only
-  # because nothing here checks out or executes the PR's code. Do not add a
-  # checkout of the PR head to this job.
-  pull_request_target:
-    types: [labeled]
+  # Manual only. Starting a run needs write access to the repo, and the job
+  # below additionally refuses anyone but the repo owner.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+        type: number
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: pillars-${{ github.event.pull_request.number }}
+  group: pillars-${{ inputs.pr }}
   cancel-in-progress: true
 
 jobs:
   review:
-    if: github.event.label.name == 'pillars'
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # Base branch: both the code under review's context and the action itself.
-      # A PR that edits the pillars is reviewed by the pillars on main.
+      # The branch picked in "Run workflow" (main by default): both the context
+      # the agents read and the action itself. The PR's code is never checked
+      # out or executed; the action reads the diff through the API. Do not add
+      # a checkout of the PR head to this job.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - uses: ./
         with:
+          pr: ${{ inputs.pr }}
           # Set either secret; the unset one is passed as empty.
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
