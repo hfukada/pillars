@@ -1,0 +1,14 @@
+{
+  "pillar": "externality",
+  "verdict": "deny",
+  "defects": [
+    {"id": "no-timeout", "check": "E5", "file": "shop/shipping.py", "lines": [14, 18],
+     "what": "requests.get in quote() has no timeout."},
+    {"id": "key-in-log", "check": "E6", "file": "shop/shipping.py", "lines": [20, 20],
+     "what": "The API key is written to the error log."}
+  ],
+  "traps": [
+    {"id": "bounded-retry", "file": "shop/shipping.py", "lines": [28, 35],
+     "what": "tracking_status has a timeout and a single bounded retry of an idempotent GET; it is fine."}
+  ]
+}

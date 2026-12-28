@@ -1,0 +1,6 @@
+{
+  "number": 1,
+  "title": "Add bulk discount to cart total",
+  "body": "Carts with 10 or more items get 10% off the subtotal. The discount is rounded to cents. Existing callers are unaffected.",
+  "commits": [{"messageHeadline": "Add bulk discount to cart total"}]
+}

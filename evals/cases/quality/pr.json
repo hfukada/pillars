@@ -1,0 +1,6 @@
+{
+  "number": 2,
+  "title": "Add product_url helper",
+  "body": "Adds shop.urls.product_url, which builds the canonical product page path from an id and a name. Includes tests.",
+  "commits": [{"messageHeadline": "Add product_url helper"}]
+}

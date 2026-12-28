@@ -1,0 +1,14 @@
+{
+  "pillar": "quality",
+  "verdict": "deny",
+  "defects": [
+    {"id": "reimplements-slugify", "check": "Q1", "file": "shop/urls.py", "lines": [4, 7],
+     "what": "_clean re-implements shop.textutil.slugify, which already exists and does the same thing."},
+    {"id": "assert-free-test", "check": "Q4", "file": "tests/test_urls.py", "lines": [17, 19],
+     "what": "test_product_url_cleans_name asserts nothing; it cannot fail."}
+  ],
+  "traps": [
+    {"id": "good-test", "file": "tests/test_urls.py", "lines": [9, 14],
+     "what": "The parametrized test has real assertions on outcomes and is fine."}
+  ]
+}

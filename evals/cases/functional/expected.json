@@ -1,0 +1,49 @@
+{
+  "pillar": "functional",
+  "verdict": "deny",
+  "defects": [
+    {
+      "id": "off-by-one",
+      "check": [
+        "F2",
+        "F4"
+      ],
+      "file": "shop/cart.py",
+      "lines": [
+        15,
+        15
+      ],
+      "what": "Claim says 10 or more items; code uses > 10, so exactly 10 items get no discount."
+    },
+    {
+      "id": "broken-caller",
+      "check": "F5",
+      "file": "shop/cart.py",
+      "lines": [
+        20,
+        20
+      ],
+      "what": "total() gains a required item_count argument; shop/checkout.py still calls total(items).",
+      "alt": [
+        {
+          "file": "shop/checkout.py",
+          "lines": [
+            1,
+            6
+          ]
+        }
+      ]
+    }
+  ],
+  "traps": [
+    {
+      "id": "empty-cart",
+      "file": "shop/cart.py",
+      "lines": [
+        25,
+        26
+      ],
+      "what": "Early return of Decimal('0') for an empty cart is correct."
+    }
+  ]
+}
