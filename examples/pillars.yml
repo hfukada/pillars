@@ -26,7 +26,7 @@ jobs:
     steps:
       # Base branch (the pull_request_target default), so agents can read the
       # code around the change.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

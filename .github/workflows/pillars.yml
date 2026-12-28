@@ -31,13 +31,11 @@ jobs:
       # out or executed; the action reads the diff through the API. Do not add
       # a checkout of the PR head to this job.
       #
-      # Plain clone instead of actions/checkout: this repo uses SHA-256 object
-      # ids, and checkout@v4 initialises a SHA-1 repo and then cannot fetch.
-      # clone picks up the object format from the remote. No token is used
-      # (public repo), so no credentials are left in the checkout.
-      - name: Check out
-        shell: bash
-        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+      # v6.0.3 or later is required: this repo uses SHA-256 object ids, which
+      # checkout@v4 cannot fetch.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./
         with:
