@@ -35,18 +35,25 @@ else
   dest=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/pillars
 fi
 
-# Only remove what is recognisably a pillars install, unless --force.
+# This script's own directory, if it was run from a file (empty under curl | bash).
+here=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+fi
+
+# Only remove what is recognisably a pillars install, unless --force. A link is
+# judged by what it points to. The skill's own source is never removed.
 remove_dest() {
-  if [ -L "$dest" ]; then
-    rm "$dest"
-  elif [ -e "$dest" ]; then
-    if [ "$force" = 1 ] || grep -qs '^name: pillars$' "$dest/SKILL.md"; then
-      rm -rf "$dest"
-    else
-      echo "$dest exists and does not look like a pillars install; use --force to replace it" >&2
-      exit 1
-    fi
+  [ -e "$dest" ] || [ -L "$dest" ] || return 0
+  if [ ! -L "$dest" ] && [ -n "$here" ] && [ "$dest" = "$here/.claude/skills/pillars" ]; then
+    echo "$dest is this clone's own copy of the skill, not an install; leaving it alone" >&2
+    exit 1
   fi
+  if [ "$force" != 1 ] && ! grep -qs '^name: pillars$' "$dest/SKILL.md"; then
+    echo "$dest exists and does not look like a pillars install; use --force to replace it" >&2
+    exit 1
+  fi
+  if [ -L "$dest" ]; then rm "$dest"; else rm -rf "$dest"; fi
 }
 
 if [ "$uninstall" = 1 ]; then
@@ -55,10 +62,6 @@ if [ "$uninstall" = 1 ]; then
 fi
 
 # Find the skill: next to this script if run from a clone, otherwise clone it.
-here=""
-if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
-  here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-fi
 if [ -n "$here" ] && [ -f "$here/.claude/skills/pillars/SKILL.md" ]; then
   src=$here/.claude/skills/pillars
 else
@@ -84,6 +87,7 @@ remove_dest
 mkdir -p "$(dirname "$dest")"
 if [ "$mode" = project ]; then
   cp -R "$src" "$dest"           # a real copy, so the team repo can commit it
+  rm -rf "$dest/__pycache__"     # local bytecode is not part of the skill
   echo "copied to $dest — commit it to share with the repo's contributors"
 else
   ln -s "$src" "$dest"

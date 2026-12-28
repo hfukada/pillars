@@ -16,7 +16,9 @@ does all of that the same way every time.
    python3 <this directory>/review.py $ARGUMENTS
    ```
 
-   It takes a few minutes. Give it a 10 minute timeout.
+   It usually takes 3 to 6 minutes. Each of its two stages may take up to 20
+   minutes before the script gives up on it, so run it in the background and
+   wait for it to finish; do not cut it off sooner.
 
 2. Show the user the report it prints, unchanged. Do not summarize, re-rank,
    or soften it, and do not add your own findings.
@@ -48,11 +50,13 @@ Per pillar:
 | Condition | Call |
 |---|---|
 | a blocking finding the final check confirmed | `deny` |
-| else a question for a human, an `unclear` or unreported check, an unverifiable finding, or a reviewer that failed | `needs_review` |
+| else a question for a human, an `unclear` or unreported check, an unverifiable finding, a reviewer that said `deny` with no confirmed finding, or a reviewer that failed | `needs_review` |
 | otherwise | `approve` |
 
 Overall: any `deny` → **DENY**; else any `needs_review` → **NEEDS REVIEW**;
-else **APPROVE**. Advisory findings never affect the call.
+else **APPROVE**. Advisory findings never affect the call. A blocking finding
+the final check finds true but already present before the change is listed as
+advisory.
 
 ## Output
 

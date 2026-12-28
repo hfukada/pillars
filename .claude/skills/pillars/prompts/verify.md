@@ -24,6 +24,10 @@ actual code, including code outside the diff. Return one result per id:
 
 - `confirmed` — you reproduced the reasoning from the code, and the failure
   scenario really produces the stated outcome.
+- `pre_existing` — the finding is true, but the same defect was already there
+  before this change, and the change neither makes it worse nor newly
+  reachable. Say where it was before. Check this against the removed lines in
+  the diff and the base code, not against the finding's own wording.
 - `refuted` — the finding is wrong. Say what it missed.
 - `unverifiable` — it depends on something you cannot see. Say what.
 

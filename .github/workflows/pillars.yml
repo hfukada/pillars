@@ -1,38 +1,59 @@
-# Pillars reviewing itself. Run it from Actions -> Pillars -> "Run workflow"
-# and give the pull request number.
+# Pillars reviewing itself. The repo owner comments `/pillars` on a pull
+# request; the result shows up among that PR's checks and as a comment.
 name: Pillars
 
 on:
-  # Manual only. Starting a run needs write access to the repo, and the job
-  # below additionally refuses anyone but the repo owner.
-  workflow_dispatch:
-    inputs:
-      pr:
-        description: Pull request number to review
-        required: true
-        type: number
+  # A comment trigger always runs the workflow file from the default branch,
+  # with secrets, whatever branch or fork the PR comes from. That is safe here
+  # only because nothing below checks out or executes the PR's code: the action
+  # reads the diff through the API. Do not add a checkout of the PR head.
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: write   # the report comment, and the reaction on the trigger
+  checks: write          # the entry among the PR's checks
 
 concurrency:
-  group: pillars-${{ inputs.pr }}
+  group: pillars-${{ github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
   review:
+    # Only the repo owner, only on pull requests, only for `/pillars`.
+    # Everyone else's comments end here without starting a runner.
+    if: >-
+      github.event.issue.pull_request
+      && github.event.comment.user.login == github.repository_owner
+      && startsWith(github.event.comment.body, '/pillars')
     # Holds CLAUDE_CODE_OAUTH_TOKEN; environment secrets reach only jobs that
     # name the environment.
     environment: pillars
-    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
     steps:
-      # The branch picked in "Run workflow" (main by default): both the context
-      # the agents read and the action itself. The PR's code is never checked
-      # out or executed; the action reads the diff through the API. Do not add
-      # a checkout of the PR head to this job.
+      # A comment run is not tied to the PR by itself, so open a check on the
+      # PR's head commit; that is what puts it among the PR's checks.
+      - name: Open check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT: ${{ github.event.comment.id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$REPO/issues/comments/$COMMENT/reactions" -f content=eyes > /dev/null || true
+          sha=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          id=$(gh api --method POST "repos/$REPO/check-runs" -f name=Pillars -f head_sha="$sha" \
+            -f status=in_progress -f details_url="$RUN_URL" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      # The default branch: both the context the agents read and the action
+      # itself. A PR that edits the pillars is reviewed by the pillars on main.
       #
       # v6.0.3 or later is required: this repo uses SHA-256 object ids, which
       # checkout@v4 cannot fetch.
@@ -41,10 +62,36 @@ jobs:
           persist-credentials: false
 
       - uses: ./
+        id: pillars
         with:
-          pr: ${{ inputs.pr }}
+          pr: ${{ github.event.issue.number }}
           # Set either secret; the unset one is passed as empty.
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           max-budget-usd: "8"
-          fail-on: deny
+          # The verdict is reported through the check, not by failing this job.
+          fail-on: none
+
+      - name: Close check
+        if: always() && steps.check.outputs.id
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.check.outputs.id }}
+          VERDICT: ${{ steps.pillars.outputs.verdict }}
+          REPORT: ${{ steps.pillars.outputs.report }}
+        run: |
+          set -euo pipefail
+          case "$VERDICT" in
+            APPROVE)        conclusion=success ;;
+            DENY)           conclusion=failure ;;
+            "NEEDS REVIEW") conclusion=neutral ;;
+            *)              conclusion=failure; VERDICT="did not complete" ;;
+          esac
+          summary=$RUNNER_TEMP/pillars-summary.md
+          if [ -n "$REPORT" ] && [ -f "$REPORT" ]; then
+            head -c 60000 "$REPORT" > "$summary"
+          else
+            echo "No report was produced. See the workflow log." > "$summary"
+          fi
+          gh api --method PATCH "repos/$REPO/check-runs/$ID" -f status=completed -f conclusion="$conclusion" \
+            -f "output[title]=$VERDICT" -F "output[summary]=@$summary" > /dev/null

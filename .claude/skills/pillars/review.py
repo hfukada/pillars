@@ -32,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOLS = "Read,Grep,Glob"
 AGENT_TIMEOUT_S = 1200
+SCOPE_TIMEOUT_S = 120  # each git or gh call while scoping
 EFFORT = os.environ.get("PILLARS_EFFORT", "")  # low | medium | high | xhigh | max
 USAGE = []  # one entry per agent call, in completion order
 
@@ -75,7 +76,7 @@ VERIFY_SCHEMA = {
         "required": ["id", "status", "reason"],
         "properties": {
             "id": {"type": "string"},
-            "status": {"enum": ["confirmed", "refuted", "unverifiable"]},
+            "status": {"enum": ["confirmed", "pre_existing", "refuted", "unverifiable"]},
             "reason": {"type": "string"},
             "duplicate_of": {"type": "string"}}}}},
 }
@@ -90,9 +91,16 @@ CHECKOUT_NOTES = {
 
 # ---------- scope (code) ----------
 
-def sh(*cmd, check=True):
-    p = subprocess.run(cmd, encoding="utf-8", errors="replace", capture_output=True)
-    if check and p.returncode != 0:
+def sh(*cmd, ok=(0,)):
+    """Run a command and return its stdout. Exit codes outside `ok` end the run."""
+    try:
+        p = subprocess.run(cmd, encoding="utf-8", errors="replace", capture_output=True,
+                           timeout=SCOPE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"pillars: {' '.join(cmd)} timed out after {SCOPE_TIMEOUT_S}s")
+    except FileNotFoundError:
+        sys.exit(f"pillars: {cmd[0]} is not installed")
+    if p.returncode not in ok:
         sys.exit(f"pillars: {' '.join(cmd)} failed: {p.stderr.strip()}")
     return p.stdout
 
@@ -112,10 +120,13 @@ def scope(target, work):
     if m:
         n = m.group(1)
         ref = target if target.startswith("https://") else n
-        manifest.write_text(encoding="utf-8", data=sh("gh", "pr", "view", ref, "--json",
-                               "number,title,body,baseRefName,headRefName,isCrossRepository,files,commits"))
+        meta = sh("gh", "pr", "view", ref, "--json",
+                  "number,title,body,baseRefName,headRefName,headRefOid,isCrossRepository,files,commits")
+        manifest.write_text(meta, encoding="utf-8")
         diff.write_text(encoding="utf-8", data=sh("gh", "pr", "diff", ref))
-        return f"PR #{n}", "base branch"
+        # Outside a git repo, or on any other commit, files show the old code.
+        here = sh("git", "rev-parse", "HEAD", ok=(0, 128)).strip()
+        return f"PR #{n}", "head" if here and here == json.loads(meta).get("headRefOid") else "base branch"
     if target:
         base, head = target.split("..", 1) if ".." in target else (main_branch(), target)
         base, head = base.rstrip("."), head.lstrip(".") or "HEAD"
@@ -126,12 +137,18 @@ def scope(target, work):
         checkout = "head" if sh("git", "rev-parse", head).strip() == current else "base branch"
     else:
         base = sh("git", "merge-base", "HEAD", main_branch()).strip()
-        diff.write_text(encoding="utf-8", data=sh("git", "diff", base))
+        # git diff leaves out files git does not track yet; a new file that was
+        # never added is still part of the change, so append each as an addition.
+        untracked = [f for f in sh("git", "ls-files", "--others", "--exclude-standard", "-z").split("\0") if f]
+        diff.write_text(encoding="utf-8", data=sh("git", "diff", base) + "".join(
+            sh("git", "diff", "--no-index", "--", os.devnull, f, ok=(0, 1)) for f in untracked))
         label, log_range, checkout = "working tree vs main", f"{base}..HEAD", "head"
     subjects = [s for s in sh("git", "log", "--format=%s", log_range).splitlines() if s]
     bodies = sh("git", "log", "--format=%b", log_range).strip()
     files = [f for f in sh("git", "diff", "--name-only", *(
         [f"{base}...{head}"] if target else [base])).splitlines() if f]
+    if not target:
+        files += untracked
     manifest.write_text(json.dumps({
         "title": subjects[-1] if subjects else "",
         "body": bodies,
@@ -229,15 +246,19 @@ def decide(pillar, out, err, verified):
         f["verification"] = v
         if v["status"] == "confirmed":
             r["blocking"].append(f)
+        elif v["status"] == "pre_existing":
+            r["advisory"].append(f)  # true, but not this change's doing
         elif v["status"] == "refuted":
             r["dismissed"].append(f)
         else:
-            r["questions"].append(f"Could not verify [{f['check']}] {f['claim']} — {v['reason']}")
+            r["questions"].append(f"Could not verify [{esc(f['check'])}] {f['claim']} — {v['reason']}")
     unclear = [c for c in r["checks"] if c["result"] == "unclear"]
     if r["blocking"]:
         r["verdict"] = "deny"
         r["summary"] = r["blocking"][0]["claim"]
-    elif r["questions"] or unclear or out["verdict"] == "needs_review":
+    elif r["questions"] or unclear or out["verdict"] != "approve":
+        # Includes a reviewer that said deny with nothing confirmed to back it:
+        # that is a person's call, never an approve.
         r["verdict"] = "needs_review"
         if r["questions"]:
             r["summary"] = r["questions"][0]
@@ -265,7 +286,8 @@ def esc(s):
     """Reviewer text is derived from untrusted input: keep it from breaking
     the layout, opening HTML, or pinging people."""
     s = " ".join(str(s).split())
-    return s.replace("<", "&lt;").replace("|", "\\|").replace("@", "@\u200b")
+    return (s.replace("<", "&lt;").replace("|", "\\|").replace("@", "@\u200b")
+             .replace("](", "]\u200b("))  # no live links or images
 
 
 def short(s, n=160):
@@ -274,7 +296,12 @@ def short(s, n=160):
 
 
 def loc(f):
-    return f"`{f['file']}:{f['line']}`" if f.get("file") else ""
+    return f"`{esc(f['file']).replace('`', '')}:{f['line']}`" if f.get("file") else ""
+
+
+def advisory_line(f):
+    was = " (already present before this change)" if f.get("verification") else ""
+    return f"- [{esc(f['check'])}] {loc(f)} — {esc(f['claim'])}{was}"
 
 
 def render(label, intent, results, verdict, note=""):
@@ -310,7 +337,7 @@ def render(label, intent, results, verdict, note=""):
             L.append("**Blocking**")
             for f in r["blocking"]:
                 dup = f["verification"].get("duplicate_of")
-                L += [f"- [{f['check']}] {loc(f)} — {esc(f['claim'])}" + (f" (same defect as {dup})" if dup else ""),
+                L += [f"- [{esc(f['check'])}] {loc(f)} — {esc(f['claim'])}" + (f" (same defect as {dup})" if dup else ""),
                       f"  - Evidence: {esc(f['evidence'])}",
                       f"  - Fails when: {esc(f['failure_scenario'])}",
                       f"  - Fix: {esc(f['fix'])}"]
@@ -318,10 +345,10 @@ def render(label, intent, results, verdict, note=""):
         if r["questions"]:
             L += ["**Needs a human**"] + [f"- {esc(q)}" for q in r["questions"]] + [""]
         if r["advisory"]:
-            L += ["**Advisory**"] + [f"- [{f['check']}] {loc(f)} — {esc(f['claim'])}" for f in r["advisory"]] + [""]
+            L += ["**Advisory**"] + [advisory_line(f) for f in r["advisory"]] + [""]
         if r["dismissed"]:
             L += ["**Dismissed by the final check**"]
-            L += [f"- [{f['check']}] {esc(f['claim'])} — {esc(f['verification']['reason'])}" for f in r["dismissed"]]
+            L += [f"- [{esc(f['check'])}] {esc(f['claim'])} — {esc(f['verification']['reason'])}" for f in r["dismissed"]]
             L.append("")
         L += ["</details>", ""]
     return "\n".join(L)

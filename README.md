@@ -87,12 +87,6 @@ Runs in your own Claude Code session: no API key, no CI.
 git clone https://github.com/hfukada/pillars && ./pillars/install.sh
 ```
 
-or without keeping a clone:
-
-```
-curl -fsSL https://raw.githubusercontent.com/hfukada/pillars/main/install.sh | bash
-```
-
 | | |
 |---|---|
 | `./install.sh` | for you, in every repo (`~/.claude/skills/pillars`) |

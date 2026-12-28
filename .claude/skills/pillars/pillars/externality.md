@@ -46,9 +46,15 @@ behave toward services, systems, and people outside this codebase.
   contain data about real people: names, emails, phone numbers, postal
   addresses, usernames/handles, account or government ids, IPs, device ids,
   photos, home-directory paths, or free text copied from real records
-  (support tickets, logs, production dumps). Expect obviously synthetic
+  (support tickets, logs, production dumps). Location data is the main
+  concern: GPS coordinates, tracks, routes, geotagged photo metadata, and
+  activity files (GPX, FIT, TCX, KML, GeoJSON) that start, end, or linger at
+  what could be someone's home. A coordinate precise to four or more decimal
+  places in a residential area identifies a household. Expect obviously synthetic
   stand-ins: `example.com` / `example.org` addresses, `555-01xx` phone numbers,
-  documentation IP ranges (`192.0.2.0/24`, `2001:db8::/32`), placeholder names.
+  documentation IP ranges (`192.0.2.0/24`, `2001:db8::/32`), placeholder names,
+  and coordinates that are rounded, offset, or placed somewhere nobody lives
+  (a landmark, a park, open water, `0,0`).
   Committed data is published permanently, even if a later commit removes it.
 
 ## Out of scope
@@ -59,7 +65,7 @@ behave toward services, systems, and people outside this codebase.
 ## Deny when (blocking)
 
 - E1: misspelled/lookalike package name, unexpected registry or git URL, or a license the repo forbids
-- E2: unpinned remote code executed at install, build, or CI time
+- E2: unpinned third-party remote code executed at install, build, or CI time
 - E3: a traceable path from untrusted input to an injection sink
 - E4: any instance
 - E5: outbound call with no timeout, unbounded retry, or retry of a non-idempotent write
@@ -68,16 +74,19 @@ behave toward services, systems, and people outside this codebase.
 - E8: an auth check removed or bypassed
 - E9: destructive operation with no guard or rollback path
 - E10: test or example data that identifies a real person, or was copied from real records
+- E10: a recorded location track or activity file (not hand-written points) with its endpoints left untrimmed
 
 ## Needs review when
 
 A human signs off on new trust even when nothing looks wrong:
 
 - E1: any new direct dependency, or a major-version bump
+- E2: an install or build step that runs this project's own code from a mutable ref (a branch, not a tag or commit)
 - E5: a new external service is called for the first time
 - E6: an existing data flow gains a new destination
 - E7: any public contract change, even a compatible one
 - E8: any widened permission or scope
 - E9: any schema migration
 - E10: realistic-looking personal data that you cannot tell is synthetic (a plausible full name with a non-reserved email domain, a recorded API response)
+- E10: precise coordinates whose location you cannot place (you cannot look them up; say so and quote them)
 - You could not see the lockfile, the package source, or the callee's contract
