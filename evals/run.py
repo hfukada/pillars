@@ -86,7 +86,7 @@ def run_case(case, model, out, reuse=False):
     out.mkdir(parents=True, exist_ok=True)
     (out / "diff.patch").write_text(make_diff(case), encoding="utf-8")
     (out / "pr.json").write_text((case / "pr.json").read_text(encoding="utf-8"), encoding="utf-8")
-    cmd = [sys.executable, str(REVIEW), "--ci", str(out), "--only", expected["pillar"]]
+    cmd = [sys.executable, str(REVIEW), "--ci", str(out), "--only", expected["pillar"], "--no-fix"]
     # "haiku@low" means model haiku at effort low.
     name, _, effort = model.partition("@")
     env = dict(os.environ, PILLARS_EFFORT=effort) if effort else None

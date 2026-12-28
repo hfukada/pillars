@@ -84,6 +84,7 @@ jobs:
           case "$VERDICT" in
             APPROVE)        conclusion=success ;;
             DENY)           conclusion=failure ;;
+            AUTO-FIX)       conclusion=failure ;;
             "NEEDS REVIEW") conclusion=neutral ;;
             *)              conclusion=failure; VERDICT="did not complete" ;;
           esac

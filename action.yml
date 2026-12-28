@@ -2,7 +2,8 @@ name: Pillars review
 description: >
   Multi-layer agent code review of a pull request. One focused agent per pillar
   (Quality, Externality, Functional), one final check agent, and a rule-based
-  APPROVE / DENY / NEEDS REVIEW call posted as a PR comment.
+  APPROVE / AUTO-FIX / DENY / NEEDS REVIEW call posted as a PR comment, with
+  small fixes offered as suggestions a person can commit.
 branding:
   icon: columns
   color: gray-dark
@@ -35,16 +36,22 @@ inputs:
   comment:
     description: Post the report as a PR comment, updated in place on re-runs.
     default: "true"
+  suggest-fixes:
+    description: >
+      Write small fixes for blocking findings, and options for questions, and
+      post them on the PR as suggestions to commit. When every blocking finding
+      has one the call is AUTO-FIX instead of DENY. Costs one more agent.
+    default: "true"
   fail-on:
-    description: 'Which calls fail the job: "deny", "deny,needs-review", or "none".'
-    default: deny
+    description: 'Which calls fail the job: any of "deny", "auto-fix", "needs-review", comma-separated, or "none".'
+    default: deny,auto-fix
   claude-code-version:
     description: Version of @anthropic-ai/claude-code to install.
     default: "2.1.357"
 
 outputs:
   verdict:
-    description: APPROVE, DENY, or NEEDS REVIEW
+    description: APPROVE, AUTO-FIX, DENY, or NEEDS REVIEW
     value: ${{ steps.review.outputs.verdict }}
   report:
     description: Path to the markdown report
@@ -66,7 +73,7 @@ runs:
         [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pillars: no pull request number (input 'pr')"; exit 1; }
         rm -rf "$WORK" && mkdir -p "$WORK"
         gh pr view "$PR" --repo "$REPO" \
-          --json number,title,body,baseRefName,headRefName,isCrossRepository,files,commits > "$WORK/pr.json"
+          --json number,title,body,baseRefName,headRefName,headRefOid,isCrossRepository,files,commits > "$WORK/pr.json"
         gh pr diff "$PR" --repo "$REPO" > "$WORK/diff.patch"
         [ -s "$WORK/diff.patch" ] || { echo "::notice::pillars: empty diff, nothing to review"; echo "PILLARS_SKIP=1" >> "$GITHUB_ENV"; }
 
@@ -89,6 +96,7 @@ runs:
         PILLARS_MODEL: ${{ inputs.model }}
         PILLARS_VERIFY_MODEL: ${{ inputs.verify-model }}
         PILLARS_MAX_BUDGET_USD: ${{ inputs.max-budget-usd }}
+        PILLARS_FIX: ${{ inputs.suggest-fixes == 'true' && '1' || '0' }}
         WORK: ${{ runner.temp }}/pillars
         ACTION_PATH: ${{ github.action_path }}
       run: |
@@ -101,6 +109,7 @@ runs:
         if ! python3 "$ACTION_PATH/.claude/skills/pillars/review.py" --ci "$WORK" > /dev/null 2> "$WORK/stderr.log"; then
           printf '# Pillars: NEEDS REVIEW\n\nThe review did not complete, so no call was made. See the workflow log.\n' > "$WORK/report.md"
           echo "NEEDS REVIEW" > "$WORK/verdict"
+          rm -f "$WORK/review.json"
         fi
         cat "$WORK/stderr.log" >&2
         echo "verdict=$(cat "$WORK/verdict")" >> "$GITHUB_OUTPUT"
@@ -127,6 +136,30 @@ runs:
           gh api --method POST "repos/$REPO/issues/$PR/comments" -F body=@"$WORK/comment.md" > /dev/null
         fi
 
+    # Fixes go up as one review whose comments carry GitHub suggestions: each
+    # has a "Commit suggestion" button, and only people who can push to the PR
+    # branch can use it. Nothing is committed by this action.
+    - name: Suggest fixes
+      if: env.PILLARS_SKIP != '1' && inputs.comment == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ inputs.pr }}
+        REPO: ${{ github.repository }}
+        WORK: ${{ runner.temp }}/pillars
+      run: |
+        set -uo pipefail
+        marker='<!-- pillars-fix -->'
+        # Suggestions from an earlier run are stale once this one has reported.
+        gh api "repos/$REPO/pulls/$PR/comments" --paginate \
+          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" |
+          while read -r id; do gh api --method DELETE "repos/$REPO/pulls/comments/$id" > /dev/null || true; done
+        [ -f "$WORK/review.json" ] || exit 0
+        [ "$(jq '.comments | length' "$WORK/review.json")" -gt 0 ] || exit 0
+        # Not fatal: the same fixes are in the report as diffs.
+        gh api --method POST "repos/$REPO/pulls/$PR/reviews" --input "$WORK/review.json" > /dev/null ||
+          echo "::warning::pillars: could not post the suggested fixes; they are in the report"
+
     - name: Apply verdict
       if: env.PILLARS_SKIP != '1'
       shell: bash
@@ -136,6 +169,7 @@ runs:
       run: |
         case "$VERDICT" in
           DENY)           key=deny ;;
+          AUTO-FIX)       key=auto-fix ;;
           "NEEDS REVIEW") key=needs-review ;;
           APPROVE)        key=approve ;;
           *)              echo "::error::pillars: no verdict"; exit 1 ;;

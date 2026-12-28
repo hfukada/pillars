@@ -13,11 +13,14 @@ What is a model call and what is not:
     scope the change        code
     one agent per pillar    model, all started at once, isolated processes
     one final check agent   model, tries to refute every blocking finding
+    one fix agent           model, only if something is left to fix or decide
+    checking the fixes      code
     verdict rules           code
     report                  code
 
-Writes report.md, result.json and verdict into the output directory and prints
-the report. A failed or partial run is NEEDS REVIEW, never APPROVE.
+Writes report.md, result.json, verdict and review.json (the fixes as GitHub
+suggestions) into the output directory and prints the report. A failed or
+partial run is NEEDS REVIEW, never APPROVE.
 """
 import argparse
 import concurrent.futures as cf
@@ -80,6 +83,37 @@ VERIFY_SCHEMA = {
             "reason": {"type": "string"},
             "duplicate_of": {"type": "string"}}}}},
 }
+
+FIX_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["fixes", "skipped"],
+    "properties": {
+        "fixes": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["for", "label", "edits"],
+            "properties": {
+                "for": {"type": "string"},
+                "label": {"type": "string"},
+                "edits": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["file", "start_line", "end_line", "replacement"],
+                    "properties": {
+                        "file": {"type": "string"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
+                        "replacement": {"type": "string"}}}}}}},
+        "skipped": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["for", "reason"],
+            "properties": {"for": {"type": "string"}, "reason": {"type": "string"}}}},
+    },
+}
+
+# What still counts as a trivial fix. Anything larger is a person's job.
+MAX_EDITS_PER_FIX = 6
+MAX_LINES_PER_EDIT = 40
+FIX_MARKER = "<!-- pillars-fix -->"
 
 CHECKOUT_NOTES = {
     "base branch": "Changed code exists only in the diff; surrounding and "
@@ -226,7 +260,7 @@ def decide(pillar, out, err, verified):
     """Apply the fixed rules to one pillar. Mutates and returns a result dict."""
     r = {"id": pillar["id"], "name": pillar["name"], "error": err,
          "checks": [], "blocking": [], "advisory": [], "dismissed": [],
-         "questions": [], "summary": ""}
+         "questions": [], "summary": "", "fixes": {}, "unfixed": {}}
     if out is None:
         r.update(verdict="needs_review", summary="The reviewer did not complete.",
                  questions=[f"The {pillar['name']} reviewer failed ({err}); this pillar was not reviewed."])
@@ -274,12 +308,156 @@ def decide(pillar, out, err, verified):
 
 def overall(results):
     calls = {r["verdict"] for r in results}
-    return "DENY" if "deny" in calls else "NEEDS REVIEW" if "needs_review" in calls else "APPROVE"
+    if "deny" in calls:
+        # Every reason to deny comes with a fix that passed the checks in code.
+        blocking = [f for r in results for f in r["blocking"]]
+        fixable = blocking and all(fixes_for(results, f) for f in blocking)
+        return "AUTO-FIX" if fixable else "DENY"
+    return "NEEDS REVIEW" if "needs_review" in calls else "APPROVE"
+
+
+# ---------- fixes (code) ----------
+
+def new_side(diff_text):
+    """Lines a fix may touch: {file: {line number: (hunk number, text)}} for the
+    new side of every hunk. GitHub accepts suggestions on these lines only."""
+    files, lines, hunk, n = {}, None, 0, 0
+    for raw in diff_text.splitlines():
+        if raw.startswith("diff --git "):
+            lines = None
+        elif raw.startswith("+++ "):
+            path = raw[4:].split("\t")[0]
+            lines = None if path == "/dev/null" else files.setdefault(path[2:] if path[:2] == "b/" else path, {})
+        elif raw.startswith("@@ ") and lines is not None:
+            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", raw)
+            hunk, n = hunk + 1, int(m.group(1)) if m else 0
+        elif lines is not None and n and raw[:1] in ("+", " "):
+            lines[n] = (hunk, raw[1:])
+            n += 1
+    return files
+
+
+def check_fix(fix, lines):
+    """Why a fix cannot be offered as it stands, or None. Sets `old` on each edit."""
+    edits = fix["edits"]
+    if not 1 <= len(edits) <= MAX_EDITS_PER_FIX:
+        return f"it has {len(edits)} edits; the limit is {MAX_EDITS_PER_FIX}"
+    taken = set()
+    for e in edits:
+        span = range(e["start_line"], e["end_line"] + 1)
+        at = f"{e['file']}:{e['start_line']}"
+        known = lines.get(e["file"], {})
+        if not span or any(n not in known for n in span):
+            return f"{at} is outside the lines this change shows"
+        if len({known[n][0] for n in span}) > 1:
+            return f"{at} spans two separate parts of the diff"
+        e["replacement"] = e["replacement"].rstrip("\n")
+        new = e["replacement"].split("\n") if e["replacement"] else []
+        e["old"] = [known[n][1] for n in span]
+        if max(len(span), len(new)) > MAX_LINES_PER_EDIT:
+            return f"{at} is over {MAX_LINES_PER_EDIT} lines"
+        if new == e["old"]:
+            return f"{at} changes nothing"
+        spots = {(e["file"], n) for n in span}
+        if spots & taken:
+            return f"{at} overlaps another edit of the same fix"
+        taken |= spots
+    return None
+
+
+def spots(fix):
+    return {(e["file"], n) for e in fix["edits"] for n in range(e["start_line"], e["end_line"] + 1)}
+
+
+def attach_fixes(results, out, lines):
+    """Keep the fixes that pass the checks; put them on their pillar's result."""
+    items = {}
+    for r in results:
+        for f in r["blocking"]:
+            if not f["verification"].get("duplicate_of"):
+                items[f["id"]] = (r, True)
+        for i in range(len(r["questions"])):
+            items[f"{r['id']}-q{i + 1}"] = (r, False)
+    used = set()  # lines already claimed by the fix for a blocking finding
+    for fix in (out or {}).get("fixes", []):
+        if fix["for"] not in items:
+            continue
+        r, blocking = items[fix["for"]]
+        why = check_fix(fix, lines)
+        if not why and blocking and r["fixes"].get(fix["for"]):
+            why = "a fix for this finding was already accepted"
+        if not why and blocking and spots(fix) & used:
+            why = "it touches lines another finding's fix already changes"
+        if why:
+            r["unfixed"].setdefault(fix["for"], f"The offered fix was not usable: {why}.")
+            continue
+        if blocking:
+            used |= spots(fix)
+        r["fixes"].setdefault(fix["for"], []).append(fix)
+    for s in (out or {}).get("skipped", []):
+        if s["for"] in items:
+            items[s["for"]][0]["unfixed"].setdefault(s["for"], s["reason"])
+
+
+def fixes_for(results, f):
+    """Fixes for a blocking finding; a duplicate is fixed by its original's fix."""
+    key = f["verification"].get("duplicate_of") or f["id"]
+    return next((r["fixes"][key] for r in results if key in r["fixes"]), [])
+
+
+def indent(text, n):
+    return "\n".join(" " * n + l if l else l for l in text.split("\n"))
+
+
+def fence(text, lang=""):
+    """A code block whose fence is longer than any run of backticks inside."""
+    ticks = "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", text)), default=0))
+    return f"{ticks}{lang}\n{text}\n{ticks}" if text else f"{ticks}{lang}\n{ticks}"
+
+
+def as_diff(fix):
+    out = []
+    for e in fix["edits"]:
+        out.append(f"@@ {e['file']}:{e['start_line']} @@")
+        out += ["-" + l for l in e["old"]]
+        out += ["+" + l for l in e["replacement"].split("\n")] if e["replacement"] else []
+    return fence("\n".join(out), "diff")
+
+
+def suggestions(results, head_sha=""):
+    """The fixes as one GitHub pull request review, ready to POST."""
+    comments = []
+    for r in results:
+        asked = {f"{r['id']}-q{i + 1}": q for i, q in enumerate(r["questions"])}
+        found = {f["id"]: f for f in r["blocking"]}
+        for key, fixes in r["fixes"].items():
+            for n, fix in enumerate(fixes, 1):
+                if key in found:
+                    head = f"**Pillars fix** · [{esc(found[key]['check'])}] {esc(found[key]['claim'])}"
+                else:
+                    head = (f"**Pillars option {n} of {len(fixes)}: {esc(fix['label'])}** · "
+                            f"apply at most one option · {esc(asked[key])}")
+                for i, e in enumerate(fix["edits"], 1):
+                    part = f" (part {i} of {len(fix['edits'])}; apply all parts together)" if len(fix["edits"]) > 1 else ""
+                    c = {"path": e["file"], "line": e["end_line"], "side": "RIGHT",
+                         "body": f"{FIX_MARKER}\n{head}{part}\n\n{fence(e['replacement'], 'suggestion')}"}
+                    if e["start_line"] != e["end_line"]:
+                        c.update(start_line=e["start_line"], start_side="RIGHT")
+                    comments.append(c)
+    review = {"event": "COMMENT", "comments": comments,
+              "body": f"{FIX_MARKER}\nPillars suggested {len(comments)} change{'' if len(comments) == 1 else 's'}. "
+                      "They were written by a model and have not been run. Read each one before "
+                      "committing it, then run the review again."}
+    if head_sha:
+        review["commit_id"] = head_sha
+    return review
 
 
 # ---------- report (code) ----------
 
 ICON = {"approve": "✅ approve", "deny": "❌ deny", "needs_review": "⚠️ needs review"}
+FIX_NOTE = ("Every reason to deny has a suggested fix below. The fixes were written by a "
+            "model and have not been run: read each one, apply it, then review again.")
 
 
 def esc(s):
@@ -309,7 +487,9 @@ def render(label, intent, results, verdict, note=""):
     if note:
         L += [note, ""]
     L += ["| Pillar | Call | Why |", "|---|---|---|"]
-    L += [f"| {r['name']} | {ICON[r['verdict']]} | {short(r['summary'])} |" for r in results]
+    for r in results:
+        fixed = r["blocking"] and all(fixes_for(results, f) for f in r["blocking"])
+        L.append(f"| {r['name']} | {ICON[r['verdict']]}{' · 🔧 fix offered' if fixed else ''} | {short(r['summary'])} |")
     L.append("")
 
     top = [(r, f) for r in results for f in r["blocking"]
@@ -317,7 +497,8 @@ def render(label, intent, results, verdict, note=""):
     qs = [(r, q) for r in results for q in r["questions"]]
     if top or qs:
         L.append("### Top items")
-        items = [f"❌ **{r['name']}** {loc(f)} — {short(f['claim'], 200)}" for r, f in top]
+        items = [f"{'🔧' if fixes_for(results, f) else '❌'} **{r['name']}** {loc(f)} — {short(f['claim'], 200)}"
+                 for r, f in top]
         items += [f"⚠️ **{r['name']}** — {esc(q)}" for r, q in qs]
         L += [f"{i}. {t}" for i, t in enumerate(items[:5], 1)]
         if len(items) > 5:
@@ -341,9 +522,20 @@ def render(label, intent, results, verdict, note=""):
                       f"  - Evidence: {esc(f['evidence'])}",
                       f"  - Fails when: {esc(f['failure_scenario'])}",
                       f"  - Fix: {esc(f['fix'])}"]
+                if not dup:
+                    for fix in r["fixes"].get(f["id"], []):
+                        L += [f"  - 🔧 Suggested fix: {esc(fix['label'])}", "", indent(as_diff(fix), 4), ""]
+                    if f["id"] in r["unfixed"]:
+                        L.append(f"  - No suggested fix: {esc(r['unfixed'][f['id']])}")
             L.append("")
         if r["questions"]:
-            L += ["**Needs a human**"] + [f"- {esc(q)}" for q in r["questions"]] + [""]
+            L.append("**Needs a human**")
+            for i, q in enumerate(r["questions"], 1):
+                L.append(f"- {esc(q)}")
+                options = r["fixes"].get(f"{r['id']}-q{i}", [])
+                for n, fix in enumerate(options, 1):
+                    L += [f"  - 🔧 Option {n} of {len(options)}: {esc(fix['label'])}", "", indent(as_diff(fix), 4), ""]
+            L.append("")
         if r["advisory"]:
             L += ["**Advisory**"] + [advisory_line(f) for f in r["advisory"]] + [""]
         if r["dismissed"]:
@@ -366,6 +558,8 @@ def main():
                     help="model for the final check (default: same as --model)")
     ap.add_argument("--max-budget-usd", type=float,
                     default=float(os.environ.get("PILLARS_MAX_BUDGET_USD") or 0))
+    ap.add_argument("--no-fix", action="store_true", default=os.environ.get("PILLARS_FIX") == "0",
+                    help="do not write suggested fixes; the call is then never AUTO-FIX")
     ap.add_argument("--out", metavar="DIR")
     a = ap.parse_args()
 
@@ -393,7 +587,7 @@ def main():
 
     ctx = dict(diff=diff, manifest=manifest, checkout=checkout,
                checkout_note=CHECKOUT_NOTES[checkout])
-    per_agent = a.max_budget_usd / (len(pillars) + 1) if a.max_budget_usd else 0
+    per_agent = a.max_budget_usd / (len(pillars) + (1 if a.no_fix else 2)) if a.max_budget_usd else 0
     pillar_tmpl = (HERE / "prompts" / "pillar.md").read_text(encoding="utf-8")
 
     # Every pillar starts at once, each in its own process with its own context.
@@ -434,12 +628,37 @@ def main():
             if f["verification"].get("duplicate_of") not in standing:
                 f["verification"].pop("duplicate_of", None)
 
+    # One agent writes small fixes for what stands and options for what a person
+    # must decide. Code decides which of them are fit to offer.
+    todo = {"blocking": [{"pillar": r["id"], **{k: v for k, v in f.items() if k != "verification"}}
+                         for r in results for f in r["blocking"] if not f["verification"].get("duplicate_of")],
+            "questions": [{"id": f"{r['id']}-q{i}", "pillar": r["id"], "question": q}
+                          for r in results for i, q in enumerate(r["questions"], 1)]}
+    fix_error = None
+    if not a.no_fix and (todo["blocking"] or todo["questions"]):
+        (work / "fix_items.json").write_text(json.dumps(todo, indent=2), encoding="utf-8")
+        out, c, fix_error = run_agent(
+            fill((HERE / "prompts" / "fix.md").read_text(encoding="utf-8"),
+                 items=work / "fix_items.json", max_edits=MAX_EDITS_PER_FIX,
+                 max_lines=MAX_LINES_PER_EDIT, **ctx),
+            FIX_SCHEMA, [work], a.model, per_agent)
+        cost += c
+        attach_fixes(results, out, new_side(diff.read_text(encoding="utf-8", errors="replace")))
+
     verdict = overall(results)
-    note = f"The final check did not complete ({esc(verify_error)}); blocking findings are unverified." if verify_error else ""
+    notes = []
+    if verify_error:
+        notes.append(f"The final check did not complete ({esc(verify_error)}); blocking findings are unverified.")
+    if fix_error:
+        notes.append(f"No fixes could be suggested ({esc(fix_error)}).")
+    if verdict == "AUTO-FIX":
+        notes.append(FIX_NOTE)
+    note = "\n\n".join(notes)
     report = render(label, intent, results, verdict, note)
 
     (work / "report.md").write_text(report, encoding="utf-8")
     (work / "verdict").write_text(verdict + "\n", encoding="utf-8")
+    (work / "review.json").write_text(json.dumps(suggestions(results, meta.get("headRefOid") or "")), encoding="utf-8")
     (work / "result.json").write_text(json.dumps({
         "verdict": verdict, "target": label, "cost_usd": round(cost, 4),
         "model": a.model or "default", "agents": USAGE, "pillars": results}, indent=2), encoding="utf-8")
