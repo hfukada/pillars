@@ -77,7 +77,7 @@ class Decide(unittest.TestCase):
 
 class Overall(unittest.TestCase):
     def test_worst_call_wins(self):
-        calls = lambda *v: review.overall([{"verdict": x} for x in v])
+        calls = lambda *v: review.overall([{"verdict": x, "blocking": [], "fixes": {}} for x in v])
         self.assertEqual(calls("approve", "needs_review", "deny"), "DENY")
         self.assertEqual(calls("approve", "needs_review"), "NEEDS REVIEW")
         self.assertEqual(calls("approve", "approve"), "APPROVE")
@@ -94,6 +94,128 @@ class Escape(unittest.TestCase):
 
     def test_location_cannot_close_its_code_span(self):
         self.assertEqual(review.loc({"file": "a`b.py", "line": 1}).count("`"), 2)
+
+
+DIFF = """diff --git a/a.py b/a.py
+--- a/a.py
++++ b/a.py
+@@ -1,3 +1,4 @@
+ import os
++import sys
+ x = 1
+ y = 2
+@@ -10,2 +11,2 @@
+ def f():
+-    return 1
++    return `2`
+diff --git a/gone.py b/gone.py
+--- a/gone.py
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+"""
+
+
+def edit(start, end, text, file="a.py"):
+    return {"file": file, "start_line": start, "end_line": end, "replacement": text}
+
+
+def fix(for_, *edits, label="do it"):
+    return {"for": for_, "label": label, "edits": list(edits)}
+
+
+def denied(dup=None):
+    f = finding()
+    f["verification"] = {"status": "confirmed", "reason": "r", **({"duplicate_of": dup} if dup else {})}
+    return {"id": "functional", "name": "Functional", "verdict": "deny", "summary": "s", "checks": [],
+            "blocking": [f], "advisory": [], "dismissed": [], "questions": ["Which one?"],
+            "fixes": {}, "unfixed": {}}
+
+
+class Fixes(unittest.TestCase):
+    def setUp(self):
+        self.lines = review.new_side(DIFF)
+
+    def test_new_side_numbers_lines_per_hunk(self):
+        self.assertEqual(sorted(self.lines), ["a.py"])
+        self.assertEqual(self.lines["a.py"][2], (1, "import sys"))
+        self.assertEqual(self.lines["a.py"][12], (2, "    return `2`"))
+        self.assertNotIn(5, self.lines["a.py"])
+
+    def test_check_fix_accepts_lines_in_one_hunk(self):
+        f = fix("x", edit(2, 3, "import sys\nx = 2\n"))
+        self.assertIsNone(review.check_fix(f, self.lines))
+        self.assertEqual(f["edits"][0]["old"], ["import sys", "x = 1"])
+
+    def test_check_fix_rejects(self):
+        bad = {"outside the diff": fix("x", edit(5, 5, "z")),
+               "unknown file": fix("x", edit(1, 1, "z", file="b.py")),
+               "across hunks": fix("x", edit(4, 11, "z")),
+               "backwards": fix("x", edit(3, 2, "z")),
+               "no change": fix("x", edit(3, 3, "x = 1")),
+               "overlap": fix("x", edit(2, 3, "a"), edit(3, 4, "b")),
+               "too long": fix("x", edit(2, 2, "\n".join("l" for _ in range(review.MAX_LINES_PER_EDIT + 1)))),
+               "no edits": fix("x")}
+        for name, f in bad.items():
+            self.assertIsNotNone(review.check_fix(f, self.lines), name)
+
+    def test_all_blockers_fixed_is_auto_fix(self):
+        r = denied()
+        self.assertEqual(review.overall([r]), "DENY")
+        review.attach_fixes([r], {"fixes": [fix("functional-1", edit(12, 12, "    return 1"))], "skipped": []}, self.lines)
+        self.assertEqual(review.overall([r]), "AUTO-FIX")
+
+    def test_unusable_or_skipped_fix_stays_deny(self):
+        r = denied()
+        review.attach_fixes([r], {"fixes": [fix("functional-1", edit(99, 99, "x"))], "skipped": []}, self.lines)
+        self.assertEqual((review.overall([r]), "functional-1" in r["unfixed"]), ("DENY", True))
+        r = denied()
+        review.attach_fixes([r], {"fixes": [], "skipped": [{"for": "functional-1", "reason": "needs a new file"}]}, self.lines)
+        self.assertEqual((review.overall([r]), r["unfixed"]["functional-1"]), ("DENY", "needs a new file"))
+
+    def test_one_unfixed_blocker_among_fixed_stays_deny(self):
+        a, b = denied(), denied()
+        b["id"], b["blocking"][0]["id"] = "quality", "quality-1"
+        review.attach_fixes([a, b], {"fixes": [fix("functional-1", edit(12, 12, "    return 1"))], "skipped": []}, self.lines)
+        self.assertEqual(review.overall([a, b]), "DENY")
+
+    def test_duplicate_is_fixed_by_its_original(self):
+        a, b = denied(), denied(dup="functional-1")
+        b["id"], b["blocking"][0]["id"] = "quality", "quality-1"
+        review.attach_fixes([a, b], {"fixes": [fix("functional-1", edit(12, 12, "    return 1"))], "skipped": []}, self.lines)
+        self.assertEqual(review.overall([a, b]), "AUTO-FIX")
+
+    def test_fixes_for_two_blockers_may_not_share_lines(self):
+        a, b = denied(), denied()
+        b["id"], b["blocking"][0]["id"] = "quality", "quality-1"
+        review.attach_fixes([a, b], {"fixes": [fix("functional-1", edit(12, 12, "    return 1")),
+                                               fix("quality-1", edit(11, 12, "def f():\n    return 3"))], "skipped": []}, self.lines)
+        self.assertEqual((review.overall([a, b]), list(b["fixes"])), ("DENY", []))
+
+    def test_question_options_do_not_change_the_call(self):
+        r = denied()
+        r["blocking"], r["verdict"] = [], "needs_review"
+        review.attach_fixes([r], {"fixes": [fix("functional-q1", edit(3, 3, "x = 2"), label="two"),
+                                            fix("functional-q1", edit(3, 3, "x = 3"), label="three")], "skipped": []}, self.lines)
+        self.assertEqual((review.overall([r]), len(r["fixes"]["functional-q1"])), ("NEEDS REVIEW", 2))
+
+    def test_suggestions_and_report(self):
+        r = denied()
+        review.attach_fixes([r], {"fixes": [fix("functional-1", edit(11, 12, "def f():\n    return ```1```")),
+                                            fix("functional-q1", edit(3, 3, ""), label="drop x")], "skipped": []}, self.lines)
+        review_json = review.suggestions([r], "abc")
+        first, second = review_json["comments"]
+        self.assertEqual((review_json["commit_id"], review_json["event"]), ("abc", "COMMENT"))
+        self.assertEqual((first["path"], first["start_line"], first["line"], first["side"]), ("a.py", 11, 12, "RIGHT"))
+        self.assertTrue(first["body"].startswith(review.FIX_MARKER))
+        self.assertIn("````suggestion\ndef f():\n    return ```1```\n````", first["body"])
+        self.assertNotIn("start_line", second)
+        self.assertIn("```suggestion\n```", second["body"])
+        report = review.render("x", "y", [r], review.overall([r]))
+        self.assertTrue(report.startswith("# Pillars: AUTO-FIX"))
+        self.assertIn("-    return `2`", report)
+        self.assertIn("Option 1 of 1: drop x", report)
+
 
 
 class Scope(unittest.TestCase):

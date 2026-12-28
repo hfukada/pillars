@@ -1,6 +1,6 @@
 # pillars
 
-Multi-layer agent code review. Point it at a PR or diff; get **APPROVE**, **DENY**, or **NEEDS REVIEW**.
+Multi-layer agent code review. Point it at a PR or diff; get **APPROVE**, **AUTO-FIX**, **DENY**, or **NEEDS REVIEW**.
 
 ## Pillars
 
@@ -12,14 +12,16 @@ Multi-layer agent code review. Point it at a PR or diff; get **APPROVE**, **DENY
 
 ## How it runs
 
-`review.py` is a plain script. Only two steps call a model.
+`review.py` is a plain script. Only three steps call a model.
 
 | Step | Done by |
 |---|---|
 | Scope: resolve the target to a diff + manifest | code |
 | One agent per pillar, all started at once, isolated processes | model |
 | One final agent tries to refute every blocking finding, marks duplicates | model |
-| Verdict: any deny → DENY; else any needs_review → NEEDS REVIEW; else APPROVE | code |
+| One fix agent writes a small edit per confirmed finding, and options for questions | model |
+| Checking the fixes: only lines the diff shows, size limits, no overlap | code |
+| Verdict: any deny → DENY, or AUTO-FIX if every blocking finding has a usable fix; else any needs_review → NEEDS REVIEW; else APPROVE | code |
 | Report | code |
 
 Agents can read files and nothing else. There is no orchestrating agent: prompts are built from `prompts/` and `pillars/`, and the verdict and report are computed.
@@ -29,7 +31,17 @@ Agents can read files and nothing else. There is no orchestrating agent: prompts
 - Line 1: the overall call
 - A table: one row per pillar — its call and the single strongest reason
 - Top items: at most 5 blocking findings / human questions
-- One collapsed `<details>` section per pillar: every check, all findings with evidence, dismissed findings
+- One collapsed `<details>` section per pillar: every check, all findings with evidence, suggested fixes as diffs, dismissed findings
+
+## Suggested fixes
+
+- **AUTO-FIX** means: the change is a deny as it stands, and every reason has a small fix on offer.
+- A question for a person can come with two or three alternative fixes to choose from.
+- On GitHub the fixes are posted as review suggestions, each with a "Commit suggestion" button. Nothing is committed for you.
+- A fix can only replace lines the diff shows. Anything needing a new file, a change elsewhere, or a design decision stays a DENY.
+- The fixes are written by a model and are not run. Read them, apply them, review again.
+- A pillar can exempt checks with a `no-fix:` line. Externality does for reviewer-directed text, leaked secrets, and personal data: those are never AUTO-FIX, and their lines are not reprinted.
+- `--no-fix` (action input `suggest-fixes: "false"`) turns this off.
 
 ## Use as a GitHub Action
 
@@ -56,7 +68,8 @@ Copy [`examples/pillars.yml`](examples/pillars.yml) to `.github/workflows/` in t
 | `verify-model` | same as `model` | final check agent |
 | `max-budget-usd` | none | hitting the cap yields NEEDS REVIEW |
 | `comment` | `true` | one comment, updated in place on re-runs |
-| `fail-on` | `deny` | `deny`, `deny,needs-review`, or `none` |
+| `suggest-fixes` | `true` | post small fixes as suggestions; allows the AUTO-FIX call |
+| `fail-on` | `deny` | `deny`, `deny,needs-review`, or `none`; `deny` covers AUTO-FIX |
 | `claude-code-version` | `2.1.357` | pinned CLI version |
 
 Outputs: `verdict`, `report` (path). The report is also written to the job summary.

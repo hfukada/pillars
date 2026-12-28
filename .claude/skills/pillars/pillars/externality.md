@@ -2,6 +2,8 @@
 
 id: `externality`
 
+no-fix: E4, E6, E10
+
 **Question you answer:** What does this change let in from outside, and what
 does it send out — and is each of those safe?
 
